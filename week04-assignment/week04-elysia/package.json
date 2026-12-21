@@ -1,0 +1,34 @@
+{
+  "name": "week04-elysia",
+  "version": "0.0.1",
+  "description": "งานที่ 4 · แบบจำลองข้อมูลและ Migration บน ElysiaJS + pgrust (PostgreSQL) + sqlx-cli (Rust)",
+  "author": "",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "start": "bun src/index.ts",
+    "dev": "bun --watch src/index.ts",
+    "test": "bun test",
+    "test:watch": "bun test --watch",
+    "typecheck": "tsc --noEmit",
+    "demo": "bun scripts/run-http.ts requests.http",
+    "db:migrate": "sqlx migrate run",
+    "db:status": "sqlx migrate info",
+    "db:reset": "sqlx database reset -y --force && bun run seed",
+    "seed": "bun scripts/seed.ts",
+    "test:db": "sqlx migrate run -D postgres://books_dev:local_dev_pass@127.0.0.1:5432/books_test",
+    "http": "bun scripts/run-http.ts requests.http",
+    "http:nvim": "bun scripts/make-nvim-http.ts"
+  },
+  "dependencies": {
+    "@elysiajs/eden": "^1.4.9",
+    "@elysiajs/openapi": "^1.4.17",
+    "elysia": "^1.4.32",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2"
+  }
+}

@@ -1,0 +1,629 @@
+# ใบงานที่ 4 (ฉบับ ElysiaJS + Rust) · แบบจำลองข้อมูล ORM และ Migration
+
+> แปลงจาก `04-Data-Modeling-Prisma-Migration.docx` ให้เนื้อหาตรงกับที่เรียนทุกตอน
+> แต่เปลี่ยนเครื่องมือ: **NestJS → ElysiaJS**, **Prisma Migrate → `sqlx-cli` (Rust)**,
+> **Prisma Client → `Bun.SQL`**, **MySQL → pgrust (PostgreSQL 18 เขียนด้วย Rust) ใน Docker**
+
+> **หมายเหตุสำคัญ:** ใบงานต้นฉบับกำหนด **MySQL** แต่ฉบับนี้ใช้ **pgrust** แทน
+> (PostgreSQL 18 ที่เขียนใหม่ด้วย Rust, Docker image `malisper/pgrust:v0.4-beta`,
+> container `books-pgrust` พอร์ต 5432) เพราะต้องการเห็น Migration เป็น SQL ที่เขียนเอง
+> และลองใช้เครื่องมือที่เขียนด้วย Rust (`sqlx-cli` และ pgrust) แนวคิดทุกข้อของใบงานยังครบ
+> (Data Type, PK, UNIQUE, Migration บนตารางที่มีข้อมูล, Provider/DI, 409/404/400)
+> ต่างกันแค่ภาษา SQL ในไฟล์ Migration และรหัสข้อผิดพลาดของฐานข้อมูล
+
+## ตารางเทียบเครื่องมือ (ใช้ตอบอาจารย์)
+
+| แนวคิดในใบงาน | ใบงานต้นฉบับ | ฉบับนี้ |
+|---|---|---|
+| ฐานข้อมูล | MySQL | pgrust (PostgreSQL 18) `UTF8` ใน Docker |
+| ไฟล์ Migration (SQL) | `prisma/migrations/<เวลา>_<ชื่อ>/migration.sql` | `migrations/<เวลา>_<ชื่อ>.sql` |
+| ตารางบันทึกประวัติ | `_prisma_migrations` | `_sqlx_migrations` (เก็บ checksum ของไฟล์) |
+| สร้าง Migration | `prisma migrate dev --name x` | `sqlx migrate add x` แล้ว **เขียน SQL เอง** |
+| ใช้ Migration | `prisma migrate deploy` | `sqlx migrate run` (`bun run db:migrate`) |
+| ดูสถานะ / drift | `prisma migrate status` | `sqlx migrate info` (`bun run db:status`) |
+| ล้างแล้วสร้างใหม่ | `prisma migrate reset` | `bun run db:reset` |
+| Seed | `prisma db seed` | `bun run seed` (`scripts/seed.ts`) |
+| upsert ใน seed | `upsert({ update: {} })` | `INSERT … ON CONFLICT (id) DO NOTHING` |
+| Client | Prisma Client (generate) | `Bun.SQL` + type เขียนเอง |
+| PrismaService | `@Injectable` ที่ extends PrismaClient | `src/db/db.ts`: pool `new SQL(url)` ตัวเดียวทั้งโปรเซส |
+| PrismaModule (`exports`) | `@Module({ providers, exports })` | `src/db/db.plugin.ts`: `new Elysia({ name: 'db' }).decorate('db', sql)` |
+| `imports: [PrismaModule]` | ใน BooksModule | `.use(dbPlugin)` ใน routes ของแต่ละ resource |
+| inject ทาง constructor | NestJS สร้างให้ | `.resolve(({ db }) => ({ books: new BooksService(db) }))` |
+| `onModuleDestroy` | `enableShutdownHooks()` | `.onStop(() => sql.close())` |
+| ZodValidationPipe | Pipe | `body/query/params: ZodSchema` (Standard Schema) — ต่อจาก week03 |
+| P2002 / P2025 / P2000 | รหัส Prisma | SQLSTATE `23505` / `RETURNING` ไม่ได้แถว / `22001` |
+| CHECK ผิดเงื่อนไขในฐาน | — | SQLSTATE `23514` (ใช้กับ bookings ในตอนที่ 7) |
+
+ข้อจำกัดสามประการ (ตอน 0.3) ยังเหมือนเดิมทุกข้อ แค่เปลี่ยนเครื่องมือที่ใช้แก้
+
+---
+
+## ตอนที่ 0 เตรียมโครงการ
+
+### 0.1 สิ่งที่ต้องมี
+- `../week03-assignment/week03-elysia/` (books + Zod + requests.http) เป็นต้นแบบที่ย้ายมา
+- โปรเจกต์จริงของสัปดาห์นี้อยู่ที่ `week04-elysia/` ในโฟลเดอร์เดียวกับใบงานฉบับนี้
+- Bun ≥ 1.4, Docker, Cargo
+
+### 0.2 ทดลองสองครั้ง (เหมือนใบงาน)
+- เปิดเซิร์ฟเวอร์ของ week03 แล้ว POST หนังสือ → ได้ 201, GET รายการที่เพิ่งสร้าง → ได้ 200
+- ปิดเซิร์ฟเวอร์ (`Ctrl+C`) แล้วเปิดใหม่ → GET รหัสเดิมได้ 404 (ข้อจำกัดที่ 1: ข้อมูลหายเมื่อรีสตาร์ต)
+- POST ข้อมูลชุดเดิมสองครั้ง → ได้ 201 ทั้งคู่ (ข้อจำกัดที่ 2: ไม่มีอะไรห้ามค่าซ้ำ)
+
+### 0.4 เตรียมฐานข้อมูล (pgrust / PostgreSQL ใน Docker)
+```bash
+docker run -d --name books-pgrust -p 127.0.0.1:5432:5432 \
+  -e POSTGRES_PASSWORD=root_dev_pass -v books-pgrust-data:/var/lib/postgresql/data \
+  malisper/pgrust:v0.4-beta
+```
+สร้างบทบาทผู้ใช้และฐานข้อมูลสองฐาน (ฐานพัฒนา `books_db` และฐานทดสอบ `books_test`):
+```bash
+docker exec -i books-pgrust psql -U postgres <<'SQL'
+CREATE ROLE books_dev LOGIN CREATEDB PASSWORD 'local_dev_pass';
+CREATE DATABASE books_db   OWNER books_dev ENCODING 'UTF8';
+CREATE DATABASE books_test OWNER books_dev ENCODING 'UTF8';
+SQL
+```
+> บัญชี `books_dev` ต้องมี `CREATEDB` เพราะ `sqlx database reset` ต้องลบแล้วสร้างฐานใหม่
+> sqlx ไม่มี shadow database จึง **ไม่ต้อง** ให้สิทธิ์ shadow database แยกต่างหาก
+> (ตอบอาจารย์ได้: Prisma ใช้ shadow DB เพื่อตรวจ drift ส่วน sqlx ตรวจด้วย checksum ของไฟล์ที่บันทึกใน `_sqlx_migrations`)
+
+### 0.5 ติดตั้งเครื่องมือ (ตรึงรุ่นเหมือนที่ใบงานเน้น)
+```bash
+cargo install sqlx-cli --version 0.8.6 --no-default-features --features postgres,rustls --locked
+bun install
+cp .env.example .env          # แล้วใส่รหัสผ่านของ books_dev
+```
+```bash
+bun run db:migrate            # ใช้ Migration ทั้ง 4 ไฟล์
+bun run seed                  # books 10 + bookings 10 (รันซ้ำได้)
+```
+`.env` (ใส่ `.gitignore`) สร้างจาก `.env.example` (ไม่มีรหัสจริง) — เนื้อไฟล์จริงคือ:
+```dotenv
+# คัดลอกเป็น .env แล้วใส่รหัสผ่านของบัญชีพัฒนาของตนเอง (pgrust / PostgreSQL)
+DATABASE_URL="postgres://books_dev:CHANGE_ME@127.0.0.1:5432/books_db"
+```
+> Bun อ่าน `.env` เองโดยไม่ต้องใช้ `dotenv` · `sqlx` ก็อ่าน `DATABASE_URL` จาก `.env` เอง
+
+---
+
+## ตอนที่ 1 แบบจำลองข้อมูล (เนื้อหาเหมือนต้นฉบับทุกข้อ)
+
+| คอลัมน์ | ชนิดในฉบับนี้ (PostgreSQL) | ข้อบังคับ | เหตุผล |
+|---|---|---|---|
+| id | INTEGER | PK `GENERATED BY DEFAULT AS IDENTITY` | ชี้แถวไม่กำกวม และ BY DEFAULT ทำให้ seed ใส่ id 1–10 คงที่ได้ |
+| title | VARCHAR(150) | NOT NULL | จำกัดความยาวกันข้อมูลผิดปกติ |
+| author | VARCHAR(100) | NOT NULL | สั้นกว่าชื่อเรื่อง |
+| category | VARCHAR(30) | NOT NULL | ตรงกับ Zod enum เดิม |
+| price | **NUMERIC(10,2)** | NOT NULL | เงิน → ห้าม FLOAT (กรณีศึกษา 1.3) |
+| year | INTEGER | NOT NULL | ปี พ.ศ. จำนวนเต็ม |
+| `"createdAt"` | TIMESTAMP(3) | NOT NULL DEFAULT CURRENT_TIMESTAMP | ระบบใส่เอง ไม่รับจากผู้ใช้ |
+
+- PostgreSQL แปลงชื่อคอลัมน์ที่ไม่ได้ใส่ `""` เป็นตัวเล็กทั้งหมด คอลัมน์ camelCase อย่าง `"createdAt"` จึงต้องใส่ `""` ทุกครั้งใน SQL เพื่อให้ชื่อใน JSON ตรงกับสัญญา API เดิม
+- ฉบับนี้ไม่มี `schema.prisma` → **ไฟล์ Migration คือแหล่งความจริงของโครงสร้าง** และ type ใน TS เขียนให้ตรงกันเอง (`BookRow` ใน `src/books/books.service.ts`)
+- การตรวจสองชั้น (1.5): Zod ตรวจรูปแบบที่ขอบ, PostgreSQL ตรวจ UNIQUE/NOT NULL/ความยาว/CHECK ตอนบันทึก
+
+---
+
+## ตอนที่ 2 Migration ครั้งแรก
+
+```bash
+sqlx migrate add create_books_table
+# → migrations/20261214000001_create_books_table.sql
+```
+**`migrations/20261214000001_create_books_table.sql`** (เทียบกับ migration.sql ที่ Prisma สร้างในข้อ 2.4 — โครงเดียวกัน ต่างแค่ภาษาของฐานข้อมูล):
+```sql
+-- Migration 1: สร้างตาราง books ตามการออกแบบข้อ 1.6 (PostgreSQL / pgrust)
+-- ชื่อคอลัมน์แบบ camelCase ต้องใส่ "" ไม่งั้น PostgreSQL แปลงเป็นตัวเล็กทั้งหมด
+-- BY DEFAULT (ไม่ใช่ ALWAYS) เพื่อให้ seed ใส่ id 1–10 คงที่ได้ตามใบงาน
+CREATE TABLE books (
+  id          INTEGER       GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+  title       VARCHAR(150)  NOT NULL,
+  author      VARCHAR(100)  NOT NULL,
+  category    VARCHAR(30)   NOT NULL,
+  price       NUMERIC(10,2) NOT NULL,
+  year        INTEGER       NOT NULL,
+  "createdAt" TIMESTAMP(3)  NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+```
+```bash
+bun run db:migrate
+bun run db:status
+psql postgres://books_dev:local_dev_pass@127.0.0.1:5432/books_db
+```
+`bun run db:status` ต้องเห็นรายการ `create_books_table` เป็น installed ส่วนใน `psql` พิมพ์ `\dt` ดูตารางและ `\d books` ดูโครงสร้างได้
+
+---
+
+## ตอนที่ 3 Provider และ Dependency Injection แบบ Elysia
+
+ปัญหา 3.1 เหมือนเดิม: ถ้าทุกไฟล์ `new SQL(...)` เอง การเชื่อมต่อจะงอกตามจำนวนไฟล์
+Elysia ไม่มี `@Module`/`@Injectable` แต่มี **plugin + decorate** ทำหน้าที่เดียวกัน
+
+**`src/db/db.ts`** (เทียบ PrismaService — สร้างครั้งเดียวทั้งโปรเซส)
+```ts
+import { SQL } from 'bun';
+
+const url = process.env.DATABASE_URL;
+if (!url) throw new Error('ต้องกำหนด DATABASE_URL');
+
+// pool เดียวทั้งโปรเซส (เทียบ PrismaService) ห้าม new SQL ที่อื่น ไม่งั้นการเชื่อมต่องอกตามจำนวนไฟล์
+export const sql = new SQL(url);
+```
+
+**`src/db/db.plugin.ts`** (เทียบ PrismaModule ที่ `exports: [PrismaService]`)
+```ts
+import { Elysia } from 'elysia';
+import { sql } from './db';
+
+// เทียบ PrismaModule: name ทำให้ Elysia ลงทะเบียนครั้งเดียวแม้หลาย route จะ .use ซ้ำ
+// decorate = "exports" ของให้ route ที่ .use(dbPlugin) ใช้ได้
+export const dbPlugin = new Elysia({ name: 'db' })
+  .decorate('db', sql)
+  .onStop(() => sql.close()); // เทียบ onModuleDestroy
+```
+
+**`src/books/books.service.ts`** รับ `sql` ทาง constructor (DI แบบไม่มี container):
+```ts
+export class BooksService {
+  // รับ pool ทาง constructor (Dependency Injection) ไม่สร้างการเชื่อมต่อเอง
+  constructor(private readonly db: SQL) {}
+```
+และ **`src/books/books.routes.ts`** สร้าง Service จาก `db` ใน context:
+```ts
+export const booksRoutes = () =>
+  new Elysia({ prefix: '/books', name: 'books' })
+    .use(dbPlugin) // เทียบ imports: [PrismaModule]
+    .resolve(({ db }) => ({ books: new BooksService(db) }))
+```
+> ตอบอาจารย์: "imports แบบชัดเจน vs Global" (3.5) → ใน Elysia คือ `.use(dbPlugin)` ใน routes ของแต่ละ resource (ชัดเจน) กับ `.use(dbPlugin)` ที่ app รากครั้งเดียว (global) — ใช้แบบแรกเหมือนใบงาน
+> ข้อดี DI เหมือนเดิม: ตอนทดสอบส่งตัวเชื่อมต่อปลอมเข้า `new BooksService(db)` ได้
+
+---
+
+## ตอนที่ 4 Migration เมื่อตารางมีข้อมูลแล้ว
+
+### 4.2 Seed สิบรายการ — **`scripts/seed.ts`** (เนื้อไฟล์จริงทั้งไฟล์)
+```ts
+import { bookings } from '../src/bookings/bookings.data';
+import { books } from '../src/books/books.data';
+import { sql } from '../src/db/db';
+
+try {
+  // transaction: ทั้งชุดสำเร็จหรือล้มพร้อมกัน
+  await sql.begin(async (tx) => {
+    for (const b of books) {
+      // ON CONFLICT DO NOTHING ≙ upsert + update: {} → รันซ้ำได้ ไม่ทับข้อมูลที่มีอยู่
+      await tx`INSERT INTO books (id, title, author, category, price, year)
+               VALUES (${b.id}, ${b.title}, ${b.author}, ${b.category}, ${b.price}, ${b.year})
+               ON CONFLICT (id) DO NOTHING`;
+    }
+    // ใส่ id เองแล้วตัวนับ IDENTITY ไม่ขยับ ต้องเลื่อนให้เลยค่าสูงสุด ไม่งั้น POST แรกได้ id 1 ซ้ำ
+    await tx`SELECT setval(pg_get_serial_sequence('books', 'id'), (SELECT MAX(id) FROM books))`;
+  });
+  console.log('ข้อมูลตั้งต้น books พร้อมแล้ว', books.length, 'รายการ');
+
+  // โจทย์ที่ 3: ข้ามไปถ้ายังไม่ได้สร้างตาราง bookings (รัน seed ระหว่าง Migration 2 กับ 3 ได้)
+  const [{ exists }] = await sql`SELECT to_regclass('bookings') IS NOT NULL AS exists`;
+  if (exists) {
+    await sql.begin(async (tx) => {
+      for (const b of bookings) {
+        await tx`INSERT INTO bookings (id, room, "bookedBy", date, "startHour", hours)
+                 VALUES (${b.id}, ${b.room}, ${b.bookedBy}, ${b.date}, ${b.startHour}, ${b.hours})
+                 ON CONFLICT (id) DO NOTHING`;
+      }
+      await tx`SELECT setval(pg_get_serial_sequence('bookings', 'id'), (SELECT MAX(id) FROM bookings))`;
+    });
+    console.log('ข้อมูลตั้งต้น bookings พร้อมแล้ว', bookings.length, 'รายการ');
+  }
+} finally {
+  await sql.close();
+}
+```
+`package.json` กำหนด `"seed": "bun scripts/seed.ts"` ไว้แล้ว จึงรันด้วย `bun run seed` ได้ทันที และรันซ้ำได้เพราะ `ON CONFLICT (id) DO NOTHING` ข้ามแถวที่มี id แล้ว และมี `setval` เลื่อนตัวนับ IDENTITY ให้เลยค่าสูงสุดทุกครั้ง
+
+### 4.3 เพิ่มคอลัมน์ให้ตารางที่มีข้อมูล
+
+**ทดลองแบบผิดก่อน** (ตามใบงาน): สร้าง Migration ด้วย `sqlx migrate add add_isbn_and_stock` แล้วลองเพิ่ม `stock` เป็น NOT NULL โดยไม่มี DEFAULT ลงบนตารางที่มีข้อมูล 10 แถวอยู่แล้ว
+
+> PostgreSQL **ปฏิเสธ Migration นั้นทันที** เพราะแถวเดิมไม่มีค่าให้คอลัมน์ NOT NULL ที่ไม่มี DEFAULT — เหมือนที่ Prisma เตือนไว้ในใบงานข้อ 4.3 นั่นเอง วิธีแก้คือทางแก้ที่ 1 ของใบงาน (ให้ค่าเริ่มต้นไว้ก่อน) ดังไฟล์จริงด้านล่าง:
+
+**`migrations/20261214000002_add_isbn_and_stock.sql`**
+```sql
+-- Migration 2: เพิ่มคอลัมน์ให้ตารางที่มีข้อมูลแล้ว (ข้อ 4.3 ทางแก้ที่ 1)
+-- isbn รับ NULL แถวเดิมจึงได้ NULL และ UNIQUE ยอมให้ NULL ซ้ำได้
+-- stock ต้องมี DEFAULT 0 ไม่งั้น PostgreSQL ปฏิเสธ เพราะแถวเดิมไม่มีค่าให้คอลัมน์ NOT NULL
+ALTER TABLE books
+  ADD COLUMN isbn  VARCHAR(17) NULL,
+  ADD COLUMN stock INTEGER NOT NULL DEFAULT 0;
+CREATE UNIQUE INDEX books_isbn_key ON books (isbn);
+```
+```bash
+bun run db:migrate
+bun run db:status   # ต้องเห็น 2 รายการ installed
+```
+ตรวจว่าข้อมูลเดิมอยู่ครบด้วยคำค้น `SELECT COUNT(*) FROM books WHERE isbn IS NULL AND stock = 0;` ซึ่งต้องได้ 10
+
+### 4.5 คำสั่งสามแบบ
+| สถานการณ์ | คำสั่ง |
+|---|---|
+| สร้าง Migration ใหม่ระหว่างพัฒนา | `sqlx migrate add <ชื่อ>` + เขียน SQL + `bun run db:migrate` |
+| รับ Migration จากทีม / เครื่องจริง | `bun run db:migrate` |
+| ฐานพัฒนาเพี้ยน | `bun run db:reset` (ลบทั้งหมด!) แล้ว seed ให้ใหม่ในคำสั่งเดียวกัน |
+| ตรวจ drift | `bun run db:status` — ถ้าแก้ไฟล์ที่รันไปแล้ว checksum ไม่ตรงและ `run` จะปฏิเสธ |
+
+### 4.6 กรณีศึกษา `db push`
+sqlx ไม่มีคำสั่ง push — เทียบเท่าคือ "เข้า psql แล้วพิมพ์ ALTER เอง" ผลเหมือนกัน: เครื่องเพื่อนไม่มีคอลัมน์นั้น → คำสั่งที่อ้างคอลัมน์จะผิดพลาด → กฎ: **ทุกการเปลี่ยนโครงสร้างต้องเป็นไฟล์ใน `migrations/` และ commit เสมอ**
+
+---
+
+## ตอนที่ 5 ย้าย books-api มาใช้ฐานข้อมูล
+
+### 5.1 Zod (`src/books/book.schema.ts`) — เพิ่มใน CreateBookSchema
+```ts
+  // ใบงานที่ 4 ข้อ 5.1: ไม่ส่ง isbn → NULL, ไม่ส่ง stock → DEFAULT 0 ของฐานข้อมูล
+  isbn: z
+    .string()
+    .trim()
+    .min(1, 'isbn ต้องไม่เป็นข้อความว่าง')
+    .max(17, 'isbn ต้องยาวไม่เกิน 17 อักขระ')
+    .optional(),
+  stock: z
+    .number()
+    .int('stock ต้องเป็นจำนวนเต็ม')
+    .min(0, 'stock ต้องไม่ติดลบ')
+    .max(2_147_483_647, 'stock เกินค่าสูงสุดของชนิด INT')
+    .optional(),
+```
+และ `BookIdSchema` ตามใบงาน (regex → transform(Number) → ช่วงของ INT):
+```ts
+export const BookIdSchema = z.object({
+  id: z
+    .string()
+    .regex(/^-?\d+$/, 'id ต้องเป็นจำนวนเต็ม')
+    .transform(Number)
+    .pipe(
+      z
+        .number()
+        .int()
+        .min(-2_147_483_648, 'id อยู่นอกช่วงของชนิด INT')
+        .max(2_147_483_647, 'id อยู่นอกช่วงของชนิด INT'),
+    ),
+});
+```
+
+### 5.1 BooksService (`src/books/books.service.ts`)
+แถวจากฐานและรายการคอลัมน์จริง — สังเกต `"createdAt"` ที่ต้องอยู่ใน `""`:
+```ts
+// แถวจาก PostgreSQL: NUMERIC มาเป็น string เพื่อไม่เสียความแม่นยำ
+type BookRow = {
+  id: number;
+  title: string;
+  author: string;
+  category: string;
+  price: string;
+  year: number;
+  isbn: string | null;
+  stock: number;
+  createdAt: Date;
+};
+
+// camelCase ต้องอยู่ใน "" เสมอใน PostgreSQL
+const COLUMNS = 'id, title, author, category, price, year, isbn, stock, "createdAt"';
+
+const toHttpError = (error: unknown) =>
+  mapDbError(error, { field: 'isbn', message: 'ISBN นี้ถูกใช้ไปแล้ว' });
+```
+อ่าน (นับและอ่านใน transaction เดียว) และค้นหาแบบ `strpos` (ส่งเป็นพารามิเตอร์ กัน SQL injection และหาตามตัวอักษรตรง ไม่ตีความ `%` กับ `_`):
+```ts
+  async findAll({ category, page, limit }: QueryBooksDto) {
+    const where = category ? this.db`WHERE category = ${category}` : this.db``;
+    // นับและอ่านใน transaction เดียว ให้ total ตรงกับ data ที่อ่าน
+    return this.db.begin(async (tx) => {
+      const [{ total }] = await tx`SELECT COUNT(*)::int AS total FROM books ${where}`;
+      const totalPages = Math.ceil(total / limit);
+      const rows: BookRow[] =
+        page > totalPages
+          ? []
+          : await tx`SELECT ${tx.unsafe(COLUMNS)} FROM books ${where}
+                     ORDER BY id LIMIT ${limit} OFFSET ${(page - 1) * limit}`;
+      return {
+        data: rows.map(toResponse),
+        meta: { page, limit, total, totalPages },
+      };
+    });
+  }
+
+  async search(keyword: string) {
+    // ส่งคำค้นเป็นพารามิเตอร์ (กัน SQL injection) และ strpos หาตามตัวอักษร ไม่ตีความ % กับ _
+    const rows: BookRow[] = await this.db`
+      SELECT ${this.db.unsafe(COLUMNS)} FROM books
+      WHERE strpos(lower(title || ' ' || author), ${keyword.toLowerCase()}) > 0
+      ORDER BY id`;
+    return rows.map(toResponse);
+  }
+
+  async findOne(id: number) {
+    const [row]: BookRow[] = await this.db`
+      SELECT ${this.db.unsafe(COLUMNS)} FROM books WHERE id = ${id}`;
+    if (!row) throw notFound(`ไม่พบหนังสือรหัส ${id}`);
+    return toResponse(row);
+  }
+```
+สร้าง/แก้ไข/ลบ ใช้ `RETURNING` ให้ฐานคืนแถวที่กระทบในคำสั่งเดียว (ไม่มีแถวที่แก้หรือลบ → 404 เทียบ P2025):
+```ts
+  async create(dto: CreateBookDto) {
+    try {
+      // RETURNING: ได้แถวที่ฐานข้อมูลเติม id และ createdAt ให้ในคำสั่งเดียว
+      const [row]: BookRow[] = await this.db`
+        INSERT INTO books ${this.db(dto)} RETURNING ${this.db.unsafe(COLUMNS)}`;
+      return toResponse(row);
+    } catch (error) {
+      throw toHttpError(error);
+    }
+  }
+
+  async update(id: number, dto: UpdateBookDto) {
+    let row: BookRow | undefined;
+    try {
+      [row] = await this.db`
+        UPDATE books SET ${this.db(dto)} WHERE id = ${id}
+        RETURNING ${this.db.unsafe(COLUMNS)}`;
+    } catch (error) {
+      throw toHttpError(error);
+    }
+    // ไม่มีแถวให้แก้ ≙ P2025 ของ Prisma
+    if (!row) throw notFound(`ไม่พบหนังสือรหัส ${id}`);
+    return toResponse(row);
+  }
+
+  async remove(id: number): Promise<void> {
+    const rows = await this.db`DELETE FROM books WHERE id = ${id} RETURNING id`;
+    if (rows.length === 0) throw notFound(`ไม่พบหนังสือรหัส ${id}`);
+  }
+```
+```ts
+// คง price เป็น JSON number ตามสัญญา API เดิม แม้ในตารางเป็น NUMERIC
+function toResponse(book: BookRow) {
+  return { ...book, price: Number(book.price) };
+}
+```
+
+การแปลงรหัสข้อผิดพลาดของฐานทำที่ **`src/common/db-errors.ts`** (อ่านรหัส SQLSTATE จากข้อผิดพลาดของ Bun.SQL แล้วแปลงเป็น 409/400 รูปแบบเดียวกับใบงาน):
+```ts
+import { HttpError } from './errors';
+
+/**
+ * อ่านรหัส SQLSTATE ของ PostgreSQL จากข้อผิดพลาดของ Bun.SQL
+ * (Bun เก็บไว้ใน errno เช่น '23505' ส่วน code เป็นชื่อกลางของ Bun)
+ */
+export function sqlState(error: unknown): string | undefined {
+  const e = error as { errno?: unknown; code?: unknown };
+  if (typeof e?.errno === 'string') return e.errno;
+  if (typeof e?.code === 'string' && /^[0-9A-Z]{5}$/.test(e.code)) return e.code;
+  return undefined;
+}
+
+/**
+ * แปลงข้อผิดพลาดของ PostgreSQL เป็นรูปแบบของรายวิชา (เทียบ toHttpError ข้อ 5.2)
+ * unique: ตารางละหนึ่งคอลัมน์ unique ที่ผู้เรียกส่งได้ จึงระบุชื่อตรง ๆ
+ */
+export function toHttpError(
+  error: unknown,
+  unique: { field: string; message: string },
+): unknown {
+  if (error instanceof HttpError) return error;
+  const state = sqlState(error);
+  if (state === '23505') {
+    // unique_violation ≙ P2002
+    return new HttpError(409, 'ข้อมูลซ้ำกับรายการที่มีอยู่แล้ว', [unique]);
+  }
+  if (state === '22001') {
+    // string_data_right_truncation ≙ P2000 (PostgreSQL ไม่บอกชื่อคอลัมน์ จึงตอบเป็น body)
+    return new HttpError(400, 'ข้อมูลที่ส่งมาไม่ถูกต้อง', [
+      { field: 'body', message: 'ข้อความยาวเกินขนาดที่ฐานข้อมูลรับได้' },
+    ]);
+  }
+  return error; // ที่เหลือเป็น 500
+}
+```
+`src/common/errors.ts` นิยาม `HttpError`/`notFound` และ `src/common/error-handler.ts` แปลงข้อผิดพลาดเป็นซอง JSON `{ statusCode, message, errors? }` ให้ตอบรูปแบบเดียวกับใบงาน (ใช้ของ week03 ได้ตามเดิม)
+
+### 5.1 Routes
+`src/app.ts` ประกอบเส้นทางรุ่น `/v1` แล้วใช้ routes ของ books (prefix จริงของ books คือ `/books` รวมกับ `/v1` จึงเป็น `/v1/books`):
+```ts
+  const v1 = new Elysia({ prefix: '/v1' })
+    .use(booksRoutes())
+    .use(equipmentsRoutes())
+    .use(menusRoutes())
+    .use(bookingsRoutes());
+```
+เส้นทางคงที่ `/search` ต้องอยู่เหนือ `/:id` ไม่งั้น "search" ถูกจับเป็น id:
+```ts
+    // เส้นทางคงที่ต้องอยู่เหนือ :id ไม่งั้น "search" ถูกจับเป็น id
+    .get('/search', async ({ books, query }) => ({ data: await books.search(query.q) }), {
+      query: SearchBooksSchema,
+      detail: { tags: ['books'], summary: 'ค้นหาหนังสือจากชื่อหรือผู้แต่ง' },
+    })
+```
+```ts
+    .post('', async ({ books, body }) => status(201, await books.create(body)), {
+      body: CreateBookSchema,
+      detail: { tags: ['books'], summary: 'สร้างหนังสือใหม่ (id ถูกกำหนดโดยระบบ)' },
+    })
+```
+```ts
+    .delete(
+      '/:id',
+      async ({ books, params }) => {
+        await books.remove(params.id); // รอให้ลบเสร็จก่อนตอบ 204
+        return status(204);
+      },
+      {
+        params: BookIdSchema,
+        detail: { tags: ['books'], summary: 'ลบหนังสือ' },
+      },
+    );
+```
+
+### 5.3 กรณีทดสอบ (ตารางเดียวกับใบงาน)
+
+| คำขอ | รหัส | ผลที่ต้องได้ |
+|---|---|---|
+| GET /v1/books?page=1&limit=5 | 200 | data 5 รายการ + meta {page,limit,total,totalPages} |
+| GET /v1/books/search?q=สถาปัตยกรรม | 200 | { data } |
+| POST ISBN ใหม่ | 201 | มี id, createdAt, isbn, stock, price เป็นตัวเลข |
+| POST ISBN เดิม | 409 | errors[0].field = isbn |
+| POST price เป็นข้อความ | 400 | errors มี field price |
+| GET /v1/books/abc | 400 | errors มี field id |
+| GET/PATCH/DELETE id ไม่มีอยู่ | 404 | |
+| PATCH { price: 460, stock: 3 } | 200 | ฟิลด์อื่นคงเดิม |
+| รีสตาร์ต `bun run dev` แล้ว GET | 200 | ข้อมูลยังอยู่ ← แก้ข้อจำกัดที่ 1 |
+| DELETE แล้ว GET | 204 / 404 | |
+
+ทดสอบอัตโนมัติด้วย `bun test` ผ่าน `app.handle(new Request(...))` ไม่ต้องเปิดพอร์ต โดยใช้ฐานทดสอบ `books_test` แยกจากฐานพัฒนา (เตรียมฐานทดสอบด้วย `bun run test:db`) ผลจริงของโปรเจกต์คือ `bun test` ได้ 122 pass และ 0 fail ส่วน `bun run http` ส่งทุกคำขอใน `requests.http` ได้ 63 ตรง, 0 ไม่ตรง และ `requests.http` ใช้ `# @name createBook` ตามใบงาน
+
+### 5.4 สรุปการแก้ข้อจำกัดทั้งสาม
+| ข้อจำกัด | ก่อน | หลัง |
+|---|---|---|
+| 1 ข้อมูลหาย | รีสตาร์ตแล้วกลับเป็น 10 รายการ | อยู่ในตาราง `books` ของ pgrust และยังอยู่หลังรีสตาร์ต |
+| 2 ISBN ซ้ำ | 201 ทุกครั้ง | PostgreSQL ปฏิเสธ (SQLSTATE `23505`) → 409 พร้อม field |
+| 3 ไม่มีร่องรอย | ไม่มีไฟล์ใดบอก | 4 ไฟล์ใน `migrations/` + `_sqlx_migrations` |
+
+---
+
+## ตอนที่ 6 ข้อผิดพลาดที่พบบ่อย (ฉบับนี้)
+
+| อาการ | สาเหตุ | วิธีตรวจ |
+|---|---|---|
+| `bun run db:migrate` ต่อไม่ได้ | container ไม่ทำงาน / รหัสผิด | `docker ps` เช็กว่า `books-pgrust` ขึ้น `Up` ไหม ถ้าไม่ขึ้นสั่ง `docker start books-pgrust` |
+| `migration ... was previously applied but has been modified` | แก้ไฟล์ที่รันไปแล้ว (drift) | `bun run db:status` → สร้างไฟล์ใหม่แทนการแก้ไฟล์เก่า |
+| ISBN ซ้ำได้ 500 | ไม่ได้แปลง SQLSTATE `23505` | ดู `src/common/db-errors.ts` (`sqlState` / `toHttpError`) |
+| PATCH bookings แล้วเวลาเกิน 20 ได้ 500 | ไม่ได้แปลง SQLSTATE `23514` จาก CHECK | ดู `toHttpError` ใน `src/bookings/bookings.service.ts` ซึ่งตอบ 400 field `hours` |
+| price ใน JSON เป็น `"450.00"` | ลืม `toResponse` | NUMERIC คืนเป็น string ใน `BookRow` |
+| ภาษาไทยเพี้ยน | ฐานไม่ได้สร้างด้วย `ENCODING 'UTF8'` | สร้างฐานตามขั้น 0.4 และตรวจโครงสร้างด้วย `\d books` ใน `psql` |
+| `database "books_db" does not exist` หลัง `db:reset` | บัญชีไม่มีสิทธิ์สร้างฐาน | `docker exec books-pgrust psql -U postgres -c "ALTER ROLE books_dev CREATEDB"` แล้ว `bun run db:reset` ใหม่ |
+| การเชื่อมต่อเต็ม | สร้าง pool หลายที่ | `new SQL(url)` ต้องอยู่ที่ `src/db/db.ts` ที่เดียว |
+
+---
+
+## ตอนที่ 7 โจทย์ปฏิบัติการ
+
+**ฉบับนี้ทำโจทย์ที่ 3 (bookings — ระบบจองห้องประชุม) แล้ว** ส่วน equipments และ menus ยังอยู่ในหน่วยความจำตามเดิม เพราะใบงานให้ทำโจทย์ปฏิบัติการเพียงข้อเดียว
+
+| โจทย์ | สถานะในโปรเจกต์จริง | คอลัมน์ UNIQUE / กฎพิเศษ |
+|---|---|---|
+| equipments | ยังอยู่ในหน่วยความจำ ไม่ได้ย้ายในฉบับนี้ | — |
+| menus | ยังอยู่ในหน่วยความจำ ไม่ได้ย้ายในฉบับนี้ | — |
+| **bookings (ทำแล้ว)** | Migration 3–4 + `src/bookings/bookings.service.ts` บน pgrust | `"bookingCode"` เป็น UNIQUE, `"startHour"` อยู่ระหว่าง 8–20, `hours` อยู่ระหว่าง 1–4 และ `"startHour" + hours` ต้องไม่เกิน 20 (CHECK ในฐานเป็นด่านที่สองหลัง Zod) |
+
+**`migrations/20261214000003_create_bookings_table.sql`** (ยังไม่มี `"bookingCode"` ในขั้นนี้):
+```sql
+-- Migration 3 (โจทย์ที่ 3): สร้างตาราง bookings ยังไม่มี bookingCode
+-- CHECK เป็นด่านที่สองหลัง Zod: กันข้อมูลผิดแม้ใครพิมพ์ SQL ตรงเข้าฐาน
+CREATE TABLE bookings (
+  id          INTEGER      GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+  room        VARCHAR(20)  NOT NULL,
+  "bookedBy"  VARCHAR(100) NOT NULL,
+  date        DATE         NOT NULL,
+  "startHour" INTEGER      NOT NULL,
+  hours       INTEGER      NOT NULL,
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT bookings_starthour_check CHECK ("startHour" BETWEEN 8 AND 20),
+  CONSTRAINT bookings_hours_check     CHECK (hours BETWEEN 1 AND 4),
+  CONSTRAINT bookings_end_check       CHECK ("startHour" + hours <= 20)
+);
+```
+**`migrations/20261214000004_add_booking_code.sql`** (เพิ่มรหัสห้ามซ้ำให้ตารางที่มี 10 แถวแล้ว):
+```sql
+-- Migration 4 (โจทย์ที่ 3): เพิ่ม bookingCode ที่ห้ามซ้ำ ให้ตารางที่มี 10 แถวแล้ว
+-- รับ NULL ได้ แถวเดิมจึงได้ NULL และ UNIQUE ยอมให้ NULL หลายแถว (เหมือน isbn ข้อ 4.3)
+ALTER TABLE bookings ADD COLUMN "bookingCode" VARCHAR(20) NULL;
+CREATE UNIQUE INDEX bookings_bookingcode_key ON bookings ("bookingCode");
+```
+ถ้าต้องให้คอลัมน์ unique เป็น NOT NULL: Migration เพิ่มแบบ NULL + UNIQUE → `UPDATE` เติมค่าไม่ซ้ำ → `ALTER COLUMN … SET NOT NULL` (ทางแก้สามขั้นของข้อ 4.3)
+
+บริการของ bookings ใช้รูปแบบเดียวกับ books รายการคอลัมน์ใช้ `to_char` คืนวันที่เป็น `YYYY-MM-DD` ตามสัญญา API เดิม และค้นหาด้วย `strpos`:
+```ts
+// to_char: คืนวันที่เป็น 'YYYY-MM-DD' ตามสัญญา API เดิม ไม่ให้ driver แปลงเป็น Date ที่ติดเขตเวลา
+const COLUMNS =
+  'id, room, "bookedBy", to_char(date, \'YYYY-MM-DD\') AS date, "startHour", hours, "bookingCode", "createdAt"';
+```
+```ts
+const toHttpError = (error: unknown) => {
+  // check_violation (23514) ≙ ด่านที่สองของกฎ startHour + hours ≤ 20
+  // เกิดได้ตอน PATCH แค่ฟิลด์เดียว ที่ Zod ไม่เห็นอีกฟิลด์ในแถวเดิม
+  if (sqlState(error) === '23514') {
+    return new HttpError(400, 'ข้อมูลที่ส่งมาไม่ถูกต้อง', [
+      {
+        field: 'hours',
+        message: 'เวลาสิ้นสุดการจอง (startHour + hours) ต้องไม่เกิน 20 นาฬิกา',
+      },
+    ]);
+  }
+  return mapDbError(error, {
+    field: 'bookingCode',
+    message: 'bookingCode นี้ถูกใช้ไปแล้ว',
+  });
+};
+```
+```ts
+  // ค้นจากชื่อผู้จอง ไม่แยกตัวพิมพ์ใหญ่เล็ก และไม่ตีความ % _ เป็น wildcard
+  search(keyword: string): Promise<BookingRow[]> {
+    return this.db`
+      SELECT ${this.db.unsafe(COLUMNS)} FROM bookings
+      WHERE strpos(lower("bookedBy"), ${keyword.toLowerCase()}) > 0
+      ORDER BY id`;
+  }
+```
+```ts
+  async create(dto: CreateBookingDto) {
+    try {
+      const [row]: BookingRow[] = await this.db`
+        INSERT INTO bookings ${this.db(dto)} RETURNING ${this.db.unsafe(COLUMNS)}`;
+      return row;
+    } catch (error) {
+      throw toHttpError(error);
+    }
+  }
+
+  async update(id: number, dto: UpdateBookingDto) {
+    let row: BookingRow | undefined;
+    try {
+      [row] = await this.db`
+        UPDATE bookings SET ${this.db(dto)} WHERE id = ${id}
+        RETURNING ${this.db.unsafe(COLUMNS)}`;
+    } catch (error) {
+      throw toHttpError(error);
+    }
+    if (!row) throw notFound(`ไม่พบการจองรหัส ${id}`); // ≙ P2025
+    return row;
+  }
+
+  async remove(id: number): Promise<void> {
+    const rows = await this.db`DELETE FROM bookings WHERE id = ${id} RETURNING id`;
+    if (rows.length === 0) throw notFound(`ไม่พบการจองรหัส ${id}`);
+  }
+```
+ผลจริงของ bookings: POST การจองใหม่ได้ 201, POST `"bookingCode"` ซ้ำได้ 409 (field: `bookingCode`), POST ที่ `"startHour" + hours` เกิน 20 ได้ 400, PATCH เฉพาะ `hours` จนชน CHECK ได้ 400 (field: `hours`), PATCH id ที่ไม่มีได้ 404 ส่วน DELETE ได้ 204 แล้ว GET ซ้ำได้ 404
+
+### 7.1 แบบฝึกเติมโค้ด (เฉลย)
+1. `@id`, `@unique`, `@default` → ใน SQL: `PRIMARY KEY` (`GENERATED BY DEFAULT AS IDENTITY`), `UNIQUE INDEX`, `DEFAULT 0` ส่วนชนิดเงินคือ `NUMERIC(10,2)` และชนิดเวลาคือ `TIMESTAMP(3)`
+2. migrate dev / migrate deploy / generate / migrate status → `sqlx migrate add + run` / `sqlx migrate run` / (ไม่มี — แก้ type เอง) / `sqlx migrate info`
+3. `Global`, `exports` → Elysia: `.use(dbPlugin)` ในแต่ละ resource route แล้ว `.resolve(...)` สร้าง Service จาก `db`
+4. `P2002`, `ConflictException` → SQLSTATE `23505`, `HttpError(409, ...)`
+
+### ของที่ต้องส่ง
+`migrations/` (4 ไฟล์ในโปรเจกต์จริง), `scripts/seed.ts`, `src/db/db.ts`, `src/db/db.plugin.ts`, `src/common/db-errors.ts`, service/routes ของ books และ bookings, `requests.http`, `README.md` (ลำดับนำเสนอ + คำถาม), `.env.example` และสคริปต์ `db:migrate` / `db:status` / `db:reset` / `seed` ใน `package.json`
+
+---
+
+## คำถามที่อาจถูกถาม
+
+1. **ทำไมไม่ใช้ Prisma (และ MySQL) ตามใบงาน?** — ต้องการเห็น Migration เป็น SQL ที่เขียนเอง และลองใช้เครื่องมือที่เขียนด้วย Rust (`sqlx-cli`, pgrust) แนวคิดยังเหมือนกันทุกข้อ คือไฟล์เรียงตามเวลา ตารางบันทึกว่ารันไฟล์ไหนแล้ว และเครื่องอื่นสั่งคำสั่งเดียวแล้วได้โครงสร้างเหมือนกัน (`sqlx migrate run` ≙ `prisma migrate deploy`)
+2. **sqlx รู้ได้ยังไงว่าไฟล์ไหนรันแล้ว?** — ตาราง `_sqlx_migrations` เก็บ version + checksum; `run` ข้ามที่มีแล้ว และปฏิเสธถ้า checksum ไม่ตรง (= drift) ส่วน Prisma ใช้ shadow database
+3. **ทำไมราคาต้อง NUMERIC?** — FLOAT เก็บฐานสอง 0.1 ไม่ตรง ผลรวมคลาดเป็นสตางค์ NUMERIC เก็บทศนิยมตายตัวตรงตามจำนวนเงิน
+4. **Zod ตรวจแล้วทำไมต้องมี UNIQUE และ CHECK ในฐานอีก?** — Zod เห็นแค่คำขอปัจจุบัน ฐานข้อมูลเห็นทั้งตารางและกันได้แม้คำขอมาพร้อมกันหรือมาจากโปรแกรมอื่น และตอน PATCH ส่งมาแค่ `hours` Zod ก็ไม่เห็น `"startHour"` ในแถวเดิม แต่ CHECK ที่ฐานเห็นทั้งแถว
+5. **DI ใน Elysia ต่างจาก NestJS ยังไง?** — Nest ใช้ container อ่าน type ของ constructor; Elysia ใช้ plugin `.decorate` ใส่ `db` ใน context แล้ว `.resolve` สร้าง `new BooksService(db)` เอง — เป้าหมายเดียวกันคือ pool เดียวและเปลี่ยนเป็นตัวปลอมตอนทดสอบได้
+6. **ทำไมเพิ่มคอลัมน์ NOT NULL แบบไม่มีค่าเริ่มต้นลงตารางที่มีข้อมูลแล้วไม่ได้?** — PostgreSQL ปฏิเสธ Migration ทันที เพราะแถวเดิมไม่มีค่าให้คอลัมน์ใหม่ (เหมือนที่ Prisma เตือนในข้อ 4.3) ถ้าจำเป็นต้องบังคับจริง ให้แบ่งเป็นสามขั้น: เพิ่มแบบ NULL → `UPDATE` เติมค่าไม่ซ้ำ → `ALTER COLUMN … SET NOT NULL`
+7. **pgrust คืออะไร ต่างจาก PostgreSQL อย่างไร?** — PostgreSQL ที่เขียนใหม่ด้วย Rust ทั้งหมด เข้ากันได้ทั้งโปรโตคอลและภาษา SQL ของ PostgreSQL 18 driver (`Bun.SQL`), `sqlx-cli`, `psql` และ DBUI จึงใช้ได้โดยไม่ต้องแก้ ยังเป็นรุ่น beta (0.4) เหมาะกับงานเรียนมากกว่างานจริง

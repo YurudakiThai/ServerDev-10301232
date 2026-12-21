@@ -1,0 +1,393 @@
+### ไฟล์นี้สร้างอัตโนมัติจาก requests.http ด้วย bun run http:nvim (อย่าแก้ตรงนี้)
+### สำหรับ rest.nvim ใน LazyVim: วางเคอร์เซอร์ในคำขอแล้วกด <leader>Rr
+### API Contract ใบงานที่ 4 · ฉบับ ElysiaJS + pgrust (PostgreSQL)
+### ทดสอบด้วยส่วนขยาย REST Client ใน VS Code (คลิก "Send Request")
+### books และ bookings เก็บใน pgrust: id ที่สร้างเพิ่มขึ้นเรื่อย ๆ จึงใช้ # @name อ้าง id จริง
+###   รีเซ็ตเป็น 10 รายการตั้งต้นได้ด้วย  bun run db:reset
+### equipments และ menus ยังอยู่ในหน่วยความจำ (ไม่ใช่โจทย์ที่เลือก) รีสตาร์ตแล้วรหัสใหม่เริ่มที่ 11
+### เอกสาร OpenAPI แบบ interactive: http://localhost:3000/openapi
+@host = http://localhost:3000/v1
+
+########## ตัวอย่างรวม books (ใบงานที่ 4 ตอน 5.3) ##########
+
+### 200 หน้าแรก หน้าละ 5 รายการ (data 5 รายการ + meta)
+GET {{host}}/books?page=1&limit=5
+
+### 200 กรองหมวด meta นับเฉพาะหมวดนั้น
+GET {{host}}/books?category=programming
+
+### 400 page ต้องเริ่มที่ 1 (errors field: page)
+GET {{host}}/books?page=0
+
+### 400 limit เกินเพดาน 50 (errors field: limit)
+GET {{host}}/books?limit=100
+
+### 400 category ไม่อยู่ในรายการ (errors field: category)
+GET {{host}}/books?category=unknown
+
+### 200 ค้นหาจากชื่อเรื่องหรือชื่อผู้แต่ง
+GET {{host}}/books/search?q=สถาปัตยกรรม
+
+### 200 ค้นหา % → ค้นตามตัวอักษร ไม่ใช่ wildcard (data ว่าง)
+GET {{host}}/books/search?q=%25
+
+### 400 q ว่างหลัง trim (errors field: q)
+GET {{host}}/books/search?q=
+
+### 200 อ่านรายตัว (มี isbn, stock, createdAt)
+GET {{host}}/books/3
+
+### 404 ไม่พบรายการ
+GET {{host}}/books/9999
+
+### 400 id ไม่ใช่ตัวเลข (errors field: id)
+GET {{host}}/books/abc
+
+### 400 id อยู่นอกช่วงของชนิด INT (errors field: id)
+GET {{host}}/books/9999999999
+
+### 201 เพิ่มหนังสือใหม่ (ISBN ไม่ซ้ำทุกครั้งด้วย $timestamp)
+# @name createBook
+POST {{host}}/books
+Content-Type: application/json
+
+{
+  "title": "สถาปัตยกรรมระบบฝั่งเซิร์ฟเวอร์",
+  "author": "อรรถวิท ชังคมานนท์",
+  "category": "programming",
+  "price": 450,
+  "year": 2569,
+  "isbn": "978{{$timestamp}}",
+  "stock": 2
+}
+
+# @lang=lua
+> {%
+local b = vim.json.decode(response.body)
+client.global.set("CREATEBOOK_ISBN", tostring(b.isbn))
+client.global.set("CREATEBOOK_ID", tostring(b.id))
+%}
+
+### 409 ISBN ซ้ำกับเล่มที่เพิ่งสร้าง (errors field: isbn)
+POST {{host}}/books
+Content-Type: application/json
+
+{
+  "title": "หนังสือ ISBN ซ้ำ",
+  "author": "ผู้ทดสอบ",
+  "category": "programming",
+  "price": 100,
+  "year": 2569,
+  "isbn": "{{CREATEBOOK_ISBN}}"
+}
+
+### 400 price เป็นข้อความ (errors field: price)
+POST {{host}}/books
+Content-Type: application/json
+
+{
+  "title": "ราคาผิดชนิด",
+  "author": "ผู้ทดสอบ",
+  "category": "programming",
+  "price": "450",
+  "year": 2569
+}
+
+### 400 ไม่ส่ง title และ price ติดลบ → errors 2 รายการ (title, price)
+POST {{host}}/books
+Content-Type: application/json
+
+{
+  "author": "ผู้ทดสอบ",
+  "category": "programming",
+  "price": -5,
+  "year": 2567
+}
+
+### 400 PATCH ด้วย {} → ต้องระบุข้อมูลอย่างน้อย 1 เขตข้อมูล
+PATCH {{host}}/books/3
+Content-Type: application/json
+
+{}
+
+### 404 PATCH id ที่ไม่มี (body ถูกต้อง)
+PATCH {{host}}/books/9999
+Content-Type: application/json
+
+{ "price": 460 }
+
+### 200 อ่านกลับ (ส่งซ้ำหลังรีสตาร์ตเซิร์ฟเวอร์ ยังได้ 200)
+GET {{host}}/books/{{CREATEBOOK_ID}}
+
+### 200 แก้ราคาและ stock ฟิลด์อื่นคงเดิม
+PATCH {{host}}/books/{{CREATEBOOK_ID}}
+Content-Type: application/json
+
+{ "price": 460, "stock": 3 }
+
+### 204 ลบเล่มที่เพิ่งสร้าง
+DELETE {{host}}/books/{{CREATEBOOK_ID}}
+
+### 404 อ่านซ้ำหลังลบ
+GET {{host}}/books/{{CREATEBOOK_ID}}
+
+### 404 DELETE id ที่ไม่มี
+DELETE {{host}}/books/9999
+
+########## โจทย์ที่ 1 equipments ##########
+
+### 200 ค่าเริ่มต้น page 1 limit 10
+GET {{host}}/equipments
+
+### 200 กรอง type (ใบงานตอน 6.1 เรียกชื่อ category ก็ได้)
+GET {{host}}/equipments?type=laptop
+
+### 200 กรอง category (ชื่อเรียกแทน type) และ status พร้อมกัน
+GET {{host}}/equipments?category=laptop&status=available
+
+### 400 type นอกรายการ (errors field: type)
+GET {{host}}/equipments?type=drone
+
+### 400 status นอกรายการ (errors field: status)
+GET {{host}}/equipments?status=lost
+
+### 200 ค้นหาชื่อ ไม่แยกตัวพิมพ์ใหญ่เล็ก
+GET {{host}}/equipments/search?q=SENSOR
+
+### 201 สร้างอุปกรณ์ใหม่ ได้รหัส 11
+POST {{host}}/equipments
+Content-Type: application/json
+
+{
+  "name": "GoPro Hero 12",
+  "type": "camera",
+  "status": "available",
+  "pricePerDay": 200,
+  "year": 2567
+}
+
+### 400 status=repair แต่ pricePerDay=200 → ผิดกฎข้ามเขตข้อมูล
+POST {{host}}/equipments
+Content-Type: application/json
+
+{
+  "name": "กล้องซ่อม",
+  "type": "camera",
+  "status": "repair",
+  "pricePerDay": 200,
+  "year": 2567
+}
+
+### 201 status=repair และ pricePerDay=0 → ผ่าน (ได้รหัส 12)
+POST {{host}}/equipments
+Content-Type: application/json
+
+{
+  "name": "กล้องรอซ่อม",
+  "type": "camera",
+  "status": "repair",
+  "pricePerDay": 0,
+  "year": 2567
+}
+
+### 200 แก้เฉพาะ status
+PATCH {{host}}/equipments/1
+Content-Type: application/json
+
+{ "status": "borrowed" }
+
+### 400 PATCH body ว่าง
+PATCH {{host}}/equipments/1
+Content-Type: application/json
+
+{}
+
+### 204 ลบอุปกรณ์รหัส 11
+DELETE {{host}}/equipments/11
+
+########## โจทย์ที่ 2 menus ##########
+
+### 200 กรอง category=drink (รหัส 7, 8)
+GET {{host}}/menus?category=drink
+
+### 200 กรอง shop และ maxPrice (AND)
+GET {{host}}/menus?shop=ร้านป้าแดง&maxPrice=50
+
+### 200 ?maxPrice= ค่าว่างไม่กลายเป็น 0
+GET {{host}}/menus?maxPrice=
+
+### 400 maxPrice ติดลบ (errors field: maxPrice)
+GET {{host}}/menus?maxPrice=-1
+
+### 200 ค้นหาชื่ออาหารและร้าน
+GET {{host}}/menus/search?q=coffee
+
+### 201 สร้างเมนูใหม่ ได้รหัส 11
+POST {{host}}/menus
+Content-Type: application/json
+
+{
+  "name": "ข้าวไข่เจียว",
+  "shop": "ร้านป้าแดง",
+  "category": "rice",
+  "price": 40,
+  "spicyLevel": 0
+}
+
+### 400 หมวด drink ต้องไม่เผ็ด
+POST {{host}}/menus
+Content-Type: application/json
+
+{
+  "name": "ชาเย็น",
+  "shop": "Coffee Corner",
+  "category": "drink",
+  "price": 45,
+  "spicyLevel": 3
+}
+
+### 400 price ต่ำกว่า 10 (errors field: price)
+POST {{host}}/menus
+Content-Type: application/json
+
+{
+  "name": "น้ำเปล่า",
+  "shop": "Coffee Corner",
+  "category": "drink",
+  "price": 5,
+  "spicyLevel": 0
+}
+
+### 200 แก้ราคา
+PATCH {{host}}/menus/1
+Content-Type: application/json
+
+{ "price": 55 }
+
+### 204 ลบเมนูรหัส 11
+DELETE {{host}}/menus/11
+
+########## โจทย์ที่ 3 bookings (ใบงานที่ 4 ตอน 7.4 · pgrust) ##########
+
+### 200 กรอง room และ date
+GET {{host}}/bookings?room=R301
+
+### 200 กรอง date
+GET {{host}}/bookings?date=2026-12-07
+
+### 400 วันที่รูปแบบผิด (errors field: date)
+GET {{host}}/bookings?date=07-12-2026
+
+### 400 วันที่ไม่มีจริง (errors field: date)
+GET {{host}}/bookings?date=2026-02-31
+
+### 200 ค้นหาชื่อผู้จอง
+GET {{host}}/bookings/search?q=somchai
+
+### 200 อ่านรายตัว (bookingCode ของข้อมูลตั้งต้นเป็น null)
+GET {{host}}/bookings/1
+
+### 400 id ไม่ใช่ตัวเลข (errors field: id)
+GET {{host}}/bookings/abc
+
+### 201 สร้างการจองใหม่ (bookingCode ไม่ซ้ำทุกครั้งด้วย $timestamp)
+# @name createBooking
+POST {{host}}/bookings
+Content-Type: application/json
+
+{
+  "room": "R302",
+  "bookedBy": "Napat Chaiyo",
+  "date": "2026-12-11",
+  "startHour": 13,
+  "hours": 2,
+  "bookingCode": "BK{{$timestamp}}"
+}
+
+# @lang=lua
+> {%
+local b = vim.json.decode(response.body)
+client.global.set("CREATEBOOKING_BOOKINGCODE", tostring(b.bookingCode))
+client.global.set("CREATEBOOKING_ID", tostring(b.id))
+%}
+
+### 409 bookingCode ซ้ำ (errors field: bookingCode)
+POST {{host}}/bookings
+Content-Type: application/json
+
+{
+  "room": "R301",
+  "bookedBy": "Somchai Jaidee",
+  "date": "2026-12-12",
+  "startHour": 9,
+  "hours": 1,
+  "bookingCode": "{{CREATEBOOKING_BOOKINGCODE}}"
+}
+
+### 400 วันที่ไม่มีจริง
+POST {{host}}/bookings
+Content-Type: application/json
+
+{
+  "room": "R302",
+  "bookedBy": "Napat Chaiyo",
+  "date": "2026-02-31",
+  "startHour": 13,
+  "hours": 2
+}
+
+### 400 startHour + hours เกิน 20 นาฬิกา (errors field: hours)
+POST {{host}}/bookings
+Content-Type: application/json
+
+{
+  "room": "R302",
+  "bookedBy": "Napat Chaiyo",
+  "date": "2026-12-11",
+  "startHour": 18,
+  "hours": 3
+}
+
+### 400 bookingCode ยาวเกิน 20 อักขระ (errors field: bookingCode)
+POST {{host}}/bookings
+Content-Type: application/json
+
+{
+  "room": "R302",
+  "bookedBy": "Napat Chaiyo",
+  "date": "2026-12-11",
+  "startHour": 13,
+  "hours": 2,
+  "bookingCode": "BK-123456789012345678901"
+}
+
+### 200 แก้เฉพาะ startHour
+PATCH {{host}}/bookings/{{CREATEBOOKING_ID}}
+Content-Type: application/json
+
+{ "startHour": 14 }
+
+### 200 เลื่อน startHour เป็น 18 (hours เดิม 2 → สิ้นสุด 20 พอดี)
+PATCH {{host}}/bookings/{{CREATEBOOKING_ID}}
+Content-Type: application/json
+
+{ "startHour": 18 }
+
+### 400 แก้แค่ hours เป็น 3 → 18 + 3 = 21
+### Zod ไม่เห็น startHour ในแถวเดิม แต่ CHECK ของฐานข้อมูลปฏิเสธ (errors field: hours)
+PATCH {{host}}/bookings/{{CREATEBOOKING_ID}}
+Content-Type: application/json
+
+{ "hours": 3 }
+
+### 404 PATCH id ที่ไม่มี (ไม่ใช่ 500)
+PATCH {{host}}/bookings/9999
+Content-Type: application/json
+
+{ "hours": 1 }
+
+### 204 ลบการจองที่เพิ่งสร้าง
+DELETE {{host}}/bookings/{{CREATEBOOKING_ID}}
+
+### 404 อ่านซ้ำหลังลบ
+GET {{host}}/bookings/{{CREATEBOOKING_ID}}
