@@ -1,0 +1,224 @@
+### API Contract ใบงานที่ 2 · ใช้กับส่วนขยาย REST Client ใน VS Code (คลิก "Send Request")
+### ข้อมูลอยู่ในหน่วยความจำ: รันตามลำดับหลังเปิดเซิร์ฟเวอร์ใหม่ รหัสที่สร้างจะเป็น 11
+@host = http://localhost:3000/v1
+
+########## ตัวอย่างรวม books (ใบงานตอน 5) ##########
+
+### 200 หน้าแรก หน้าละ 3 รายการ (รหัส 1–3, totalPages 4)
+GET {{host}}/books?page=1&limit=3
+
+### 200 กรอง category (รหัส 3, 6, 8)
+GET {{host}}/books?category=programming
+
+### 400 page ต้องเริ่มที่ 1
+GET {{host}}/books?page=0
+
+### 400 limit เกินเพดาน 50
+GET {{host}}/books?limit=100
+
+### 200 ค้นหาจากคำสำคัญ (รหัส 4, 10)
+GET {{host}}/books/search?q=ฐานข้อมูล
+
+### 400 ไม่มีคำค้น
+GET {{host}}/books/search
+
+### 200 อ่านรายตัว
+GET {{host}}/books/3
+
+### 404 ไม่พบรายการ
+GET {{host}}/books/99
+
+### 400 id ไม่ใช่ตัวเลข (ParseIntPipe)
+GET {{host}}/books/abc
+
+### 201 สร้างรายการใหม่ ได้รหัส 11
+POST {{host}}/books
+Content-Type: application/json
+
+{
+  "title": "วิศวกรรมซอฟต์แวร์",
+  "author": "สิรินทร์ ใจงาม",
+  "category": "programming",
+  "price": 440,
+  "year": 2567
+}
+
+### 400 ส่ง id มาเอง (id เป็นของระบบ)
+POST {{host}}/books
+Content-Type: application/json
+
+{ "id": 1, "title": "x", "author": "y", "category": "z", "price": 1, "year": 2567 }
+
+### 200 แก้ราคาหนังสือเล่มที่ 3 เขตอื่นคงเดิม
+PATCH {{host}}/books/3
+Content-Type: application/json
+
+{ "price": 350 }
+
+### 204 ลบหนังสือเล่มที่ 11 ไม่มี body
+DELETE {{host}}/books/11
+
+### 404 ไม่ระบุเวอร์ชัน
+GET http://localhost:3000/books/3
+
+########## โจทย์ 1 equipments ##########
+
+### 200 รายการทั้งหมด (page 1, limit 10)
+GET {{host}}/equipments
+
+### 200 หน้า 2 หน้าละ 4 (รหัส 5–8)
+GET {{host}}/equipments?page=2&limit=4
+
+### 200 กรอง type + status พร้อมกัน (รหัส 3)
+GET {{host}}/equipments?type=laptop&status=available
+
+### 400 type ไม่อยู่ในรายการ
+GET {{host}}/equipments?type=drone
+
+### 400 status ไม่อยู่ในรายการ
+GET {{host}}/equipments?status=lost
+
+### 200 ค้นหาไม่แยกตัวพิมพ์ (รหัส 6, 7, 8)
+GET {{host}}/equipments/search?q=SENSOR
+
+### 200 อ่านรายตัว
+GET {{host}}/equipments/3
+
+### 404 ไม่พบ
+GET {{host}}/equipments/99
+
+### 201 สร้าง ได้รหัส 11
+POST {{host}}/equipments
+Content-Type: application/json
+
+{ "name": "GoPro Hero 12", "type": "camera", "status": "available", "pricePerDay": 200, "year": 2567 }
+
+### 400 pricePerDay เกิน 5000
+POST {{host}}/equipments
+Content-Type: application/json
+
+{ "name": "GoPro", "type": "camera", "status": "available", "pricePerDay": 9999, "year": 2567 }
+
+### 400 year ต่ำกว่า 2550
+POST {{host}}/equipments
+Content-Type: application/json
+
+{ "name": "Old Cam", "type": "camera", "status": "available", "pricePerDay": 10, "year": 2540 }
+
+### 200 แก้สถานะ
+PATCH {{host}}/equipments/1
+Content-Type: application/json
+
+{ "status": "borrowed" }
+
+### 400 PATCH body ว่าง
+PATCH {{host}}/equipments/1
+Content-Type: application/json
+
+{}
+
+### 204 ลบ
+DELETE {{host}}/equipments/11
+
+########## โจทย์ 2 menus ##########
+
+### 200 หน้าละ 3 รายการ
+GET {{host}}/menus?limit=3
+
+### 200 กรอง shop + maxPrice พร้อมกัน (รหัส 1)
+GET {{host}}/menus?shop=ร้านป้าแดง&maxPrice=50
+
+### 200 กรอง maxPrice อย่างเดียว (รหัส 2, 7, 8, 9)
+GET {{host}}/menus?maxPrice=45
+
+### 400 maxPrice ติดลบ
+GET {{host}}/menus?maxPrice=-1
+
+### 400 maxPrice ไม่ใช่จำนวนเต็ม
+GET {{host}}/menus?maxPrice=abc
+
+### 200 ค้นจากชื่อร้าน (รหัส 7, 8)
+GET {{host}}/menus/search?q=coffee
+
+### 200 อ่านรายตัว
+GET {{host}}/menus/2
+
+### 404 ไม่พบ
+GET {{host}}/menus/99
+
+### 201 สร้าง ได้รหัส 11
+POST {{host}}/menus
+Content-Type: application/json
+
+{ "name": "ข้าวไข่เจียว", "shop": "ร้านป้าแดง", "category": "rice", "price": 40, "spicyLevel": 0 }
+
+### 400 category ไม่อยู่ในรายการ
+POST {{host}}/menus
+Content-Type: application/json
+
+{ "name": "พิซซ่า", "shop": "ร้านป้าแดง", "category": "pizza", "price": 40, "spicyLevel": 0 }
+
+### 400 spicyLevel เกิน 5
+POST {{host}}/menus
+Content-Type: application/json
+
+{ "name": "ส้มตำ", "shop": "ร้านป้าแดง", "category": "rice", "price": 40, "spicyLevel": 9 }
+
+### 200 แก้ระดับเผ็ด
+PATCH {{host}}/menus/4
+Content-Type: application/json
+
+{ "spicyLevel": 5 }
+
+### 204 ลบ
+DELETE {{host}}/menus/11
+
+########## โจทย์ 3 bookings ##########
+
+### 200 รายการทั้งหมด
+GET {{host}}/bookings
+
+### 200 กรอง room + date พร้อมกัน (รหัส 1, 2)
+GET {{host}}/bookings?room=R301&date=2026-12-07
+
+### 400 date ผิดรูปแบบ
+GET {{host}}/bookings?date=07-12-2026
+
+### 400 date ไม่มีอยู่จริง
+GET {{host}}/bookings?date=2026-02-30
+
+### 200 ค้นจากชื่อผู้จอง (รหัส 1, 5)
+GET {{host}}/bookings/search?q=somchai
+
+### 200 อ่านรายตัว
+GET {{host}}/bookings/4
+
+### 404 ไม่พบ
+GET {{host}}/bookings/99
+
+### 201 สร้าง ได้รหัส 11
+POST {{host}}/bookings
+Content-Type: application/json
+
+{ "room": "R302", "bookedBy": "Napat Chaiyo", "date": "2026-12-11", "startHour": 13, "hours": 2 }
+
+### 400 startHour นอกช่วง 8–18
+POST {{host}}/bookings
+Content-Type: application/json
+
+{ "room": "R302", "bookedBy": "Napat Chaiyo", "date": "2026-12-11", "startHour": 19, "hours": 2 }
+
+### 400 date ผิดรูปแบบ
+POST {{host}}/bookings
+Content-Type: application/json
+
+{ "room": "R302", "bookedBy": "Napat Chaiyo", "date": "2026/12/11", "startHour": 13, "hours": 2 }
+
+### 200 เลื่อนเวลา
+PATCH {{host}}/bookings/3
+Content-Type: application/json
+
+{ "startHour": 14 }
+
+### 204 ลบ
+DELETE {{host}}/bookings/11
