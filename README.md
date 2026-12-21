@@ -10,10 +10,10 @@
 | 02 | ออกแบบ API, Routing, Payload, Versioning | NestJS + TypeScript | [`week02-assignment/`](week02-assignment/) | [02-API-Design-Routing-Payload-](https://github.com/YurudakiThai/02-API-Design-Routing-Payload-) @ `7476e3d` |
 | 03 | ตรวจสอบข้อมูลด้วย Pipe + Zod | ElysiaJS + Bun | [`week03-assignment/assigment_coding/`](week03-assignment/assigment_coding/) | [week03-Pipe-Validation-Zod](https://github.com/YurudakiThai/week03-Pipe-Validation-Zod) @ `e74d894` |
 | 04 | Data Modeling, ORM และ Migration | ElysiaJS + pgrust + sqlx | [`week04-assignment/week04-elysia/`](week04-assignment/week04-elysia/) | [04-Data-Modeling-pgrust-Migration](https://github.com/YurudakiThai/04-Data-Modeling-pgrust-Migration_333-ServerDev-10301232) @ `4601859` |
-| 05 | อ่านข้อมูลข้ามตารางด้วย ORM (ร้านอาหาร) | Prisma + MySQL | [`week05-prisma-MySQL/`](week05-prisma-MySQL/) | — (กำลังทำ) |
+| 05 | อ่านข้อมูลข้ามตารางด้วย ORM (ร้านอาหาร) | ElysiaJS + Prisma 7 + pgrust | [`week05-prisma-MySQL/`](week05-prisma-MySQL/) | — (รวมใน repo เดียวนี้) |
 
-> ใบงานที่ 3–4 ทำด้วย ElysiaJS + pgrust แทน NestJS + MySQL ตามที่ได้รับอนุญาต
-> โดยคงแนวคิดของใบงานครบทุกข้อ (ดู `LAB-elysia.md` ในโฟลเดอร์สัปดาห์ที่ 4)
+> ใบงานที่ 3–5 ทำด้วย ElysiaJS + pgrust แทน NestJS + MySQL ตามที่ได้รับอนุญาต
+> โดยคงแนวคิดของใบงานครบทุกข้อ (ดู `LAB-elysia.md` ในโฟลเดอร์สัปดาห์ที่ 4 และ README ของสัปดาห์ที่ 5)
 
 ## วิธีรันแต่ละสัปดาห์
 

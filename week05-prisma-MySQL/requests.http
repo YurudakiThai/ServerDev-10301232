@@ -1,0 +1,80 @@
+@host = http://localhost:3000
+@baseUrl = http://localhost:3000/v1/restaurants
+
+### หน้าแรก
+GET {{baseUrl}}?page=1&limit=20
+
+### คัดกรองตามจังหวัด
+GET {{baseUrl}}?province=เชียงใหม่&page=1&limit=20
+
+### คัดกรองตามประเภทอาหาร
+GET {{baseUrl}}?foodType=Seafood&page=1&limit=20
+
+### คัดกรองสองเงื่อนไขพร้อมกัน
+GET {{baseUrl}}?province=ภูเก็ต&foodType=Seafood&page=1&limit=20
+
+### ค้นด้วยชื่อขึ้นต้น
+GET {{baseUrl}}?q=ครัว&page=1&limit=20
+
+### เฉพาะร้านที่เคยได้รางวัล
+GET {{baseUrl}}?michelinOnly=true&page=1&limit=20
+
+### ร้านหนึ่งแห่งพร้อมพื้นที่สามชั้น
+GET {{baseUrl}}/1
+
+### หน้าที่เกินจำนวนหน้าทั้งหมด ผลที่คาดคือ 200 พร้อม data ว่าง
+GET {{baseUrl}}?page=99999&limit=20
+
+### เกินจำนวนสูงสุดต่อหน้า ผลที่คาดคือ 400
+GET {{baseUrl}}?page=1&limit=5000
+
+### จังหวัดที่ไม่มีอยู่ ผลที่คาดคือ 200 พร้อม data ว่าง
+GET {{baseUrl}}?province=ไม่มีจังหวัดนี้&page=1&limit=20
+
+### michelinOnly ที่ไม่ใช่ true หรือ false ผลที่คาดคือ 400
+GET {{baseUrl}}?michelinOnly=yes&page=1&limit=20
+
+### รหัสร้านที่ไม่มีอยู่ ผลที่คาดคือ 404
+GET {{baseUrl}}/999999
+
+### รหัสที่ไม่ใช่จำนวนเต็ม ผลที่คาดคือ 400
+GET {{baseUrl}}/abc
+
+### 3.2 เทียบ raw SQL ($queryRaw) กับ ORM (contains) — คำค้นภาษาไทย ผลที่คาดคือ 200
+GET {{baseUrl}}/search/raw?q=ครัว
+
+### 3.2 คำค้นภาษาไทยผ่าน ORM ผลที่คาดคือ 200
+GET {{baseUrl}}/search/orm?q=ครัว
+
+### 3.2 คำค้นอังกฤษตัวพิมพ์เล็ก บน pgrust แยกตัวพิมพ์ทั้งสองแบบจึงได้ 0 แถว (raw)
+GET {{baseUrl}}/search/raw?q=aim
+
+### 3.2 คำค้นอังกฤษตัวพิมพ์เล็ก (ORM)
+GET {{baseUrl}}/search/orm?q=aim
+
+### 3.2 คำค้นที่มีอักขระพิเศษ % (raw เทียบ ORM ต้องได้ชุดเดียวกัน) ผลที่คาดคือ 200
+GET {{baseUrl}}/search/raw?q=%25
+
+### 3.2 คำค้นที่มีอักขระพิเศษ % (ORM) ผลที่คาดคือ 200
+GET {{baseUrl}}/search/orm?q=%25
+
+### 6.2 ร้านในภาค + คัดกรองประเภทอาหาร
+GET {{host}}/v1/regions/ภาคใต้/restaurants?page=1&limit=5
+
+### 6.2 ร้านในภาค + foodType=Seafood
+GET {{host}}/v1/regions/ภาคใต้/restaurants?foodType=Seafood&page=1&limit=5
+
+### 6.3 จำนวนร้านของแต่ละจังหวัด
+GET {{host}}/v1/provinces/summary
+
+### 6.4 ร้านที่เคยได้รางวัล Michelin พร้อมปีและระดับ
+GET {{baseUrl}}/michelin
+
+### 6.5 กรองร้านที่มี Instagram (ต้องได้ total 188 ร้าน)
+GET {{baseUrl}}?hasInstagram=true&page=1&limit=20
+
+### 6.5 ค่าที่ไม่ใช่ true/false ผลที่คาดคือ 400
+GET {{baseUrl}}?hasInstagram=yes&page=1&limit=20
+
+### 1.6 ลบจังหวัดที่ยังมีอำเภออยู่ ผลที่คาดคือ 409 (onDelete: Restrict → P2003)
+DELETE {{host}}/v1/provinces/1

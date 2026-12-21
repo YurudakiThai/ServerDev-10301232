@@ -1,0 +1,2 @@
+# Prisma Client สร้างจาก schema — รัน `bun run db:generate` หลัง clone
+src/generated/

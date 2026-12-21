@@ -1,0 +1,119 @@
+// งานที่ 5 · schema ของฐานข้อมูล week05_db (pgrust / PostgreSQL)
+// เทียบใบงานที่ 4: ตาราง books ยกมาจากโปรเจกต์เดิม ส่วนตารางร้านอาหารเพิ่มใน migration ที่สอง
+// จับคู่ชื่อตารางด้วย @@map เป็นชื่อแบบขีดล่างตามแผนผัง ER ในใบงาน
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Book {
+  id        Int      @id @default(autoincrement())
+  title     String   @db.VarChar(150)
+  author    String   @db.VarChar(100)
+  category  String   @db.VarChar(30)
+  price     Decimal  @db.Decimal(10, 2)
+  year      Int
+  createdAt DateTime @default(now()) @db.Timestamp(3)
+  isbn      String?  @unique @db.VarChar(17)
+  stock     Int      @default(0)
+
+  @@map("books")
+}
+
+// ---------- ตารางร้านอาหาร (ใบงานที่ 5 ตอนที่ 0.3) ----------
+
+model Region {
+  id        Int        @id @default(autoincrement())
+  name      String     @unique @db.VarChar(50)
+  provinces Province[]
+
+  @@map("regions")
+}
+
+model Province {
+  id        Int        @id @default(autoincrement())
+  name      String     @unique @db.VarChar(100)
+  regionId  Int
+  region    Region     @relation(fields: [regionId], references: [id], onDelete: Restrict)
+  districts District[]
+
+  @@map("provinces")
+}
+
+model District {
+  id          Int          @id @default(autoincrement())
+  name        String       @db.VarChar(100)
+  provinceId  Int
+  province    Province     @relation(fields: [provinceId], references: [id], onDelete: Restrict)
+  restaurants Restaurant[]
+
+  @@unique([provinceId, name])
+  @@map("districts")
+}
+
+model FoodType {
+  id          Int                  @id @default(autoincrement())
+  name        String               @unique @db.VarChar(100)
+  restaurants RestaurantFoodType[]
+
+  @@map("food_types")
+}
+
+model Restaurant {
+  id             Int                  @id @default(autoincrement())
+  tatPlaceId     String               @unique @db.VarChar(24)
+  nameTh         String               @db.VarChar(150)
+  nameEn         String?              @db.VarChar(150)
+  address        String?              @db.VarChar(255)
+  postcode       String?              @db.VarChar(10)
+  latitude       Decimal?             @db.Decimal(10, 7)
+  longitude      Decimal?             @db.Decimal(10, 7)
+  phone          String?              @db.VarChar(255)
+  email          String?              @db.VarChar(500)
+  website        String?              @db.VarChar(1000)
+  facebook       String?              @db.VarChar(1000)
+  // 6.5 ช่องทางติดต่อ เพิ่มทีหลังด้วย migration add_restaurant_contacts (ทุกคอลัมน์ว่างได้)
+  instagram      String?              @db.VarChar(255)
+  line           String?              @db.VarChar(255)
+  tiktok         String?              @db.VarChar(255)
+  youtube        String?              @db.VarChar(255)
+  highlight      String?
+  recommendFood  String?
+  openingNote    String?
+  acceptsCredit  Boolean              @default(false)
+  acceptsCash    Boolean              @default(false)
+  districtId     Int
+  district       District             @relation(fields: [districtId], references: [id], onDelete: Restrict)
+  createdAt      DateTime             @default(now()) @db.Timestamp(3)
+  foodTypes      RestaurantFoodType[]
+  michelinAwards MichelinAward[]
+
+  @@index([postcode])
+  @@index([nameTh])
+  @@map("restaurants")
+}
+
+model RestaurantFoodType {
+  restaurantId Int
+  foodTypeId   Int
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  foodType     FoodType   @relation(fields: [foodTypeId], references: [id], onDelete: Cascade)
+
+  @@id([restaurantId, foodTypeId])
+  @@map("restaurant_food_types")
+}
+
+model MichelinAward {
+  restaurantId Int
+  year         Int        @db.SmallInt
+  level        String?    @db.VarChar(50)
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@id([restaurantId, year])
+  @@map("michelin_awards")
+}
