@@ -1,0 +1,21 @@
+# dependencies / build
+**/node_modules/
+**/dist/
+**/coverage/
+**/.output/
+**/*.log
+**/.DS_Store
+
+# secrets
+**/.env*
+!**/.env.example
+
+# เอกสาร/โน้ตของรายวิชา (ไม่ใช่ส่วนของงานส่ง)
+/CLAUDE.md
+/Claude outputs/
+/NestJs101/
+/note_in_course/
+/week*-lab/
+/week05-prisma-MySQL/note_inClass.md
+/week03-assignment/*.docx
+/week05-prisma-MySQL/*.docx
