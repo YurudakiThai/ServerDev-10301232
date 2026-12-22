@@ -1,6 +1,8 @@
 @host = http://localhost:3000
 @baseUrl = http://localhost:3000/v1/restaurants
 
+### ร้านหึ่งพร้อมพื้นที่สามชั่น 
+GET {{baseUrl}}/1
 ### หน้าแรก
 GET {{baseUrl}}?page=1&limit=20
 
