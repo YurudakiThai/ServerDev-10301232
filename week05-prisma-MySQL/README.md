@@ -8,7 +8,7 @@
 - **Prisma 7.10.1 + `@prisma/adapter-pg` + `pg`**: ORM และ Migration
 - **pgrust 0.4-beta** (PostgreSQL 18 ใน Docker): ฐานข้อมูล `week05_db`
 - **Zod 4**: กฎของ query/params — ข้อความ error ตรงตามใบงานทุกตัวอักษร
-- **3 Migration · 22 เคสใน `bun test` (ผ่าน 22) · 21 คำขอใน `scripts/demo.sh` · 26 คำขอใน `requests.http` (ผ่าน `bun run http`)**
+- **3 Migration · 22 เคสใน `bun test` (ผ่าน 22) · 21 คำขอใน `scripts/demo.sh` · 27 คำขอใน `requests.http` (ผ่าน `bun run http`)**
 
 > **ต่างจากใบงาน (ได้รับอนุญาต):** ใบงานกำหนด NestJS + Prisma + MySQL (adapter-mariadb)
 > งานนี้ใช้ **ElysiaJS + Prisma 7 + pgrust (PostgreSQL)** แทน โดยคงแนวคิดและคำตอบทุกข้อของใบงานไว้
@@ -204,6 +204,16 @@ Migration:
 การนำ 9,742 ไปคำนวณจะทำให้หน้าแรกได้ร้านซ้ำ ไม่ครบ 20 ร้าน และหน้าท้าย ๆ ว่างเปล่า
 (โค้ดที่ใช้: `where: { foodTypes: { some: { foodType: { name: foodType } } } }` — `some` แปลเป็น `EXISTS`)
 
+### ข้อ 2.5 ร้านที่เคยได้รางวัล (ผลจริงจากฐานข้อมูล)
+
+| เงื่อนไข | ความหมาย | จำนวนร้าน |
+| --- | --- | ---: |
+| `michelinAwards: { some: {} }` | เคยได้รางวัลอย่างน้อยหนึ่งปี | 29 |
+| `michelinAwards: { some: { year: 2025 } }` | ได้รางวัลในปี 2025 | 23 |
+| `michelinAwards: { none: {} }` | ไม่เคยได้รางวัลเลย | 13,003 |
+
+29 + 13,003 = 13,032 ตรงกับจำนวนร้านทั้งหมด
+
 ### ข้อ 3.2 เขียนคำสั่งเอง (`$queryRaw`) กับเขียนผ่าน ORM (`contains`)
 
 ตารางเทียบ (กรอกตามงานนี้):
@@ -276,7 +286,7 @@ Migration:
 ### ข้อ 1.6 ตอบคำขอลบจังหวัดที่ยังมีอำเภออยู่
 
 `src/common/error-handler.ts` แปลรหัส Prisma `P2003` เป็น **409 Conflict**
-`{"statusCode":409,"message":"ลบไม่ได้เพราะมีข้อมูลอื่นอ้างถึงอยู่","errors":[{"field":"id","message":"ยังมีข้อมูลในตารางอื่นอ้างถึงแถวนี้อยู่"}]}`
+`{"statusCode":409,"message":"ลบไม่ได้เพราะมีข้อมูลอื่นอ้างถึงอยู่","errors":[{"field":"id","message":"ยังมีข้อมูลในตารางอื่นอ้างถึงแถวนี้"}]}`
 และเพิ่มเส้นทางตัวอย่าง `DELETE /v1/provinces/:id` — ลบจังหวัด 1 ไม่สำเร็จ (77 จังหวัดยังอยู่ครบ) เพราะ `onDelete: Restrict` ที่ฐานข้อมูล
 (Prisma ส่ง `P2003` มาให้ชั้นแอป ไม่ใช่ 500)
 
@@ -288,7 +298,7 @@ Migration:
 
 | ข้อ | ช่องว่าง | เหตุผล |
 | --- | --- | --- |
-| 1 | `include` | ขอประเภทอาหารมาพร้อมร้าน (`foodTypes: { select: { foodType: { select: { name: true } } } }`) |
+| 1 | `include` และ `foodType` | ช่องแรกขอประเภทอาหารมาพร้อมร้าน ช่องที่สองเดินจากตารางเชื่อมไปตารางปลายทาง (`foodTypes: { select: { foodType: { select: { name: true } } } }`) |
 | 2 | `some` | คัดกรองร้านที่มีแถวลูกตรงอย่างน้อยหนึ่งแถว ไม่ทำร้านซ้ำ |
 | 3 | `@@unique` | `@@unique([provinceId, name])` กันชื่ออำเภอซ้ำภายในจังหวัดเดียวกัน |
 | 4 | `some` | `michelinAwards: { some: {} }` = มีรางวัลอย่างน้อยหนึ่งปี |
@@ -458,7 +468,7 @@ GET /v1/restaurants?foodType=Seafood&page=1&limit=20
 
 `bun test`: **22 pass, 0 fail, 214 expect() calls**
 `tsc --noEmit`: ผ่าน (ไม่มี error)
-`bun run http`: **26 ตรง, 0 ไม่ตรง** (คำขอทั้งหมดใน `requests.http` ผ่าน `scripts/run-http.ts`; เปลี่ยนพอร์ตได้ด้วย `bun run http http://localhost:3001`)
+`bun run http`: **27 ตรง, 0 ไม่ตรง** (คำขอทั้งหมดใน `requests.http` ผ่าน `scripts/run-http.ts`; เปลี่ยนพอร์ตได้ด้วย `bun run http http://localhost:3001`)
 
 ---
 
@@ -474,7 +484,7 @@ GET /v1/restaurants?foodType=Seafood&page=1&limit=20
 ## คำถามที่อาจถูกถาม
 
 1. **ทำไมต้องใช้ `some` แทนการ `JOIN` ตารางเชื่อม?**
-   زیرا `JOIN` สร้างหนึ่งแถวต่อหนึ่งคู่ ร้านที่มี 2 ประเภทจะซ้ำและ `total` กลายเป็นจำนวนคู่ (9,742) `some` แปลเป็น `EXISTS` คืนร้านละแถวและนับร้าน 8,090 ร้าน
+   เพราะ `JOIN` สร้างหนึ่งแถวต่อหนึ่งคู่ ร้านที่มี 2 ประเภทจะซ้ำและ `total` กลายเป็นจำนวนคู่ (9,742) `some` แปลเป็น `EXISTS` คืนร้านละแถวและนับร้าน 8,090 ร้าน
 2. **`include` กับ `select` ต่างกันอย่างไร และทำไม findAll กับ findOne ใช้ไม่เหมือนกัน?**
    `include` เอาทุกคอลัมน์ของร้านมาแล้วแนบ Relation — เหมาะกับหน้ารายละเอียดที่ต้องใช้ข้อมูลครบ (รวมช่องทางติดต่อ) ส่วน `select` เลือกเฉพาะคีย์ที่หน้ารายการต้องใช้ จึงไม่ส่งข้อมูลหนัก ๆ อย่างช่องทางติดต่อหรือ highlight ในทุกแถว
 3. **Migration 6.5 ปลอดภัยกับตาราง 13,032 แถวอย่างไร?**

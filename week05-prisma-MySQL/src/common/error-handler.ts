@@ -71,7 +71,7 @@ export const errorHandler = new Elysia({ name: 'error-handler' })
       return {
         statusCode: 409,
         message: 'ลบไม่ได้เพราะมีข้อมูลอื่นอ้างถึงอยู่',
-        errors: [{ field: 'id', message: 'ยังมีข้อมูลในตารางอื่นอ้างถึงแถวนี้อยู่' }],
+        errors: [{ field: 'id', message: 'ยังมีข้อมูลในตารางอื่นอ้างถึงแถวนี้' }],
       };
     }
     if (prismaCode === 'P2002') {
